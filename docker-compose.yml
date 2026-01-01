@@ -1,0 +1,160 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database for E-commerce App
+  postgres:
+    image: postgres:15-alpine
+    container_name: qa-postgres
+    environment:
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpass
+      POSTGRES_DB: ecommerce
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./databases/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - qa-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testuser -d ecommerce"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # MongoDB Database for CRUD API
+  mongo:
+    image: mongo:7.0
+    container_name: qa-mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: testuser
+      MONGO_INITDB_ROOT_PASSWORD: testpass
+      MONGO_INITDB_DATABASE: cruddb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+      - ./databases/mongodb/init.js:/docker-entrypoint-initdb.d/init.js:ro
+    networks:
+      - qa-network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Selenium Hub
+  selenium-hub:
+    image: selenium/hub:4.15.0
+    container_name: qa-selenium-hub
+    ports:
+      - "4444:4444"
+      - "4442:4442"
+      - "4443:4443"
+    networks:
+      - qa-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4444/wd/hub/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Chrome Node 1
+  chrome-node-1:
+    image: selenium/node-chrome:4.15.0
+    container_name: qa-chrome-1
+    shm_size: 2gb
+    environment:
+      SE_EVENT_BUS_HOST: selenium-hub
+      SE_EVENT_BUS_PUBLISH_PORT: 4442
+      SE_EVENT_BUS_SUBSCRIBE_PORT: 4443
+      SE_NODE_MAX_SESSIONS: 3
+      SE_NODE_SESSION_TIMEOUT: 300
+    depends_on:
+      selenium-hub:
+        condition: service_healthy
+    networks:
+      - qa-network
+    restart: unless-stopped
+
+  # Chrome Node 2
+  chrome-node-2:
+    image: selenium/node-chrome:4.15.0
+    container_name: qa-chrome-2
+    shm_size: 2gb
+    environment:
+      SE_EVENT_BUS_HOST: selenium-hub
+      SE_EVENT_BUS_PUBLISH_PORT: 4442
+      SE_EVENT_BUS_SUBSCRIBE_PORT: 4443
+      SE_NODE_MAX_SESSIONS: 3
+      SE_NODE_SESSION_TIMEOUT: 300
+    depends_on:
+      selenium-hub:
+        condition: service_healthy
+    networks:
+      - qa-network
+    restart: unless-stopped
+
+  # E-commerce Application (Flask)
+  ecommerce-app:
+    build:
+      context: ./apps/ecommerce
+      dockerfile: Dockerfile
+    container_name: qa-ecommerce
+    environment:
+      DATABASE_URL: postgresql://testuser:testpass@postgres:5432/ecommerce
+      FLASK_ENV: development
+      SECRET_KEY: dev-secret-key-change-in-production
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - qa-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # CRUD API (Node.js/Express)
+  crud-api:
+    build:
+      context: ./apis/crud-api
+      dockerfile: Dockerfile
+    container_name: qa-crud-api
+    environment:
+      MONGODB_URI: mongodb://testuser:testpass@mongo:27017/cruddb?authSource=admin
+      PORT: 5001
+      NODE_ENV: development
+    ports:
+      - "5001:5001"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - qa-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:5001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+networks:
+  qa-network:
+    driver: bridge
+    name: qa-network
+
+volumes:
+  postgres-data:
+    name: qa-postgres-data
+  mongo-data:
+    name: qa-mongo-data
